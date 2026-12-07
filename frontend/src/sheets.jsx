@@ -422,6 +422,9 @@ function ExercisePicker({ onPick, close, tags }) {
   const [bp, setBp] = useState('')          // '' = all, '★' = chosen, else a body part
   const [eq, setEq] = useState('')          // '' = any equipment
   const [shown, setShown] = useState(50)
+  const [aiOpen, setAiOpen] = useState(false)   // the AI-assistant tab is showing
+  const [ai, setAi] = useState(null)            // request state: null | {loading} | {ids} | {error}
+  const [aiQ, setAiQ] = useState('')
   const ql = q.toLowerCase().trim()
   // A tagged workout restricts the picker to exercises from its body parts.
   const tagged = tags && tags.length ? tags.filter(b => BODYPARTS.includes(b)) : null
@@ -439,32 +442,86 @@ function ExercisePicker({ onPick, close, tags }) {
   const eqOn = eqOpts.includes(eq) ? eq : ''
   const f = eqOn ? base.filter(e => e.eq === eqOn) : base
   const chosenCount = Object.keys(usage).length
+
+  // The assistant turns a free-text French/English request into a shortlist of exercises via
+  // the serverless function (api/assistant.js), which holds the LLM key server-side. Default
+  // endpoint is same-origin /api/assistant (works on the Vercel deploy); VITE_ASSISTANT_URL
+  // can point a local dev build at the deployed function.
+  const assistantUrl = import.meta.env.VITE_ASSISTANT_URL || '/api/assistant'
+  async function runAi() {
+    const query = aiQ.trim()
+    if (!query) return
+    setShown(50)
+    setAi({ loading: true })
+    try {
+      const r = await fetch(assistantUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query }),
+      })
+      if (!r.ok) throw new Error('http ' + r.status)
+      const data = await r.json()
+      setAi({ ids: Array.isArray(data.ids) ? data.ids : [] })
+    } catch { setAi({ error: true }) }
+  }
+  // Map the assistant's ids back to exercises, keeping its order and honouring a tagged
+  // workout's body-part restriction.
+  const aiResults = ai && ai.ids
+    ? ai.ids.map(id => EXIDX[id]).filter(Boolean).filter(e => !tagged || tagged.includes(e.bp))
+    : null
+
   return <>
     <h3>{t('Add exercise')}</h3>
     {tagged && <div className="muted small" style={{ marginTop: -4, marginBottom: 8 }}>{t('Limited to this workout’s tags:')} {tagged.map(b => t(b)).join(', ')}</div>}
-    <div className="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" /></svg>
-      <input className="input" placeholder={t('Search {0} exercises…', all.length)} value={q} onChange={e => { setQ(e.target.value); setShown(50) }} /></div>
-    <div className="chips" style={{ margin: eqOpts.length > 1 ? '10px 0 6px' : '10px 0' }}>
-      {chosenCount > 0 && <button className={'chip' + (bp === '★' ? ' on' : '')} onClick={() => { setBp('★'); setEq(''); setShown(50) }}><Icon name="starFill" style={{ fontSize: 12, display: 'inline-block', marginRight: 4, verticalAlign: '-1px' }} />{t('Chosen')} ({chosenCount})</button>}
-      <button className={'chip nocap' + (!bp ? ' on' : '')} onClick={() => { setBp(''); setEq(''); setShown(50) }}>{t('All')}</button>
-      {bpList.map(b => <button key={b} className={'chip' + (bp === b ? ' on' : '')} onClick={() => { setBp(b); setEq(''); setShown(50) }}>{t(b)}</button>)}
+    <div className="chips" style={{ marginBottom: 10 }}>
+      <button className={'chip' + (!aiOpen ? ' on' : '')} onClick={() => setAiOpen(false)}>{t('Search')}</button>
+      <button className={'chip' + (aiOpen ? ' on' : '')} onClick={() => setAiOpen(true)}><Icon name="sparkles" style={{ fontSize: 12, display: 'inline-block', marginRight: 4, verticalAlign: '-1px' }} />{t('AI assistant')}</button>
     </div>
-    {eqOpts.length > 1 && <div className="chips" style={{ marginBottom: 10 }}>
-      <button className={'chip nocap' + (!eqOn ? ' on' : '')} onClick={() => { setEq(''); setShown(50) }}>{t('Any equipment')}</button>
-      {eqOpts.map(x => <button key={x} className={'chip' + (eqOn === x ? ' on' : '')} onClick={() => { setEq(x); setShown(50) }}>{t(x)}</button>)}
-    </div>}
-    <div className="list">
-      {bp !== '★' && <div className="item" onClick={() => customExSheet(null, ex => onPick(ex), q.trim())}>
-        <div className="thumb thumb-x"><Icon name="sparkles" /></div>
-        <div className="grow"><div className="tt">{t('Create your own exercise')}</div><div className="ss">{t('name + body part, no animation')}</div></div><Icon name="plus" className="chev" />
+    {aiOpen ? <>
+      <div className="muted small" style={{ marginBottom: 8 }}>{t('Describe the exercise in your own words — French or English.')}</div>
+      <textarea className="input" rows={2} value={aiQ}
+        placeholder={t('e.g. lateral raise on the cable, back exercise with dumbbells…')}
+        onChange={e => setAiQ(e.target.value)}
+        onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) runAi() }}
+        style={{ width: '100%', resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.4 }} />
+      <div style={{ height: 8 }} />
+      <Button variant="primary" onClick={runAi} disabled={!aiQ.trim() || !!(ai && ai.loading)}>
+        {ai && ai.loading ? t('Searching…') : t('Ask the assistant')}
+      </Button>
+      <div className="list" style={{ marginTop: 12 }}>
+        {ai && ai.error && <div className="empty">{t('Assistant unavailable — check your connection, or use Search.')}</div>}
+        {aiResults && aiResults.length === 0 && <div className="empty">{t('No match — try rephrasing, or use Search.')}</div>}
+        {aiResults && aiResults.slice(0, shown).map(e => <div key={e.id} className="item" onClick={() => onPick(e)}>
+          <Thumb ex={e} /><div className="grow"><div className="tt capitalize">{e.n}</div><div className="ss capitalize">{t(e.tg || e.bp)} · {t(e.eq)}</div></div>
+          {usage[e.id] && <span className="tag acc"><Icon name="starFill" /></span>}<Icon name="plus" className="chev" />
+        </div>)}
+      </div>
+      {aiResults && aiResults.length > shown && <><div style={{ height: 8 }} /><Button onClick={() => setShown(s => s + 50)}>{t('Show more')}</Button></>}
+    </> : <>
+      <div className="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" /></svg>
+        <input className="input" placeholder={t('Search {0} exercises…', all.length)} value={q} onChange={e => { setQ(e.target.value); setShown(50) }} /></div>
+      <div className="chips" style={{ margin: eqOpts.length > 1 ? '10px 0 6px' : '10px 0' }}>
+        {chosenCount > 0 && <button className={'chip' + (bp === '★' ? ' on' : '')} onClick={() => { setBp('★'); setEq(''); setShown(50) }}><Icon name="starFill" style={{ fontSize: 12, display: 'inline-block', marginRight: 4, verticalAlign: '-1px' }} />{t('Chosen')} ({chosenCount})</button>}
+        <button className={'chip nocap' + (!bp ? ' on' : '')} onClick={() => { setBp(''); setEq(''); setShown(50) }}>{t('All')}</button>
+        {bpList.map(b => <button key={b} className={'chip' + (bp === b ? ' on' : '')} onClick={() => { setBp(b); setEq(''); setShown(50) }}>{t(b)}</button>)}
+      </div>
+      {eqOpts.length > 1 && <div className="chips" style={{ marginBottom: 10 }}>
+        <button className={'chip nocap' + (!eqOn ? ' on' : '')} onClick={() => { setEq(''); setShown(50) }}>{t('Any equipment')}</button>
+        {eqOpts.map(x => <button key={x} className={'chip' + (eqOn === x ? ' on' : '')} onClick={() => { setEq(x); setShown(50) }}>{t(x)}</button>)}
       </div>}
-      {f.slice(0, shown).map(e => <div key={e.id} className="item" onClick={() => onPick(e)}>
-        <Thumb ex={e} /><div className="grow"><div className="tt capitalize">{e.n}</div><div className="ss capitalize">{t(e.tg || e.bp)} · {t(e.eq)}</div></div>
-        {usage[e.id] && <span className="tag acc"><Icon name="starFill" /></span>}<Icon name="plus" className="chev" />
-      </div>)}
-      {f.length === 0 && bp === '★' && <div className="empty">{t('Nothing chosen yet — add exercises and they’ll show up here.')}</div>}
-    </div>
-    {f.length > shown && <><div style={{ height: 8 }} /><Button onClick={() => setShown(s => s + 50)}>{t('Show more')}</Button></>}
+      <div className="list">
+        {bp !== '★' && <div className="item" onClick={() => customExSheet(null, ex => onPick(ex), q.trim())}>
+          <div className="thumb thumb-x"><Icon name="sparkles" /></div>
+          <div className="grow"><div className="tt">{t('Create your own exercise')}</div><div className="ss">{t('name + body part, no animation')}</div></div><Icon name="plus" className="chev" />
+        </div>}
+        {f.slice(0, shown).map(e => <div key={e.id} className="item" onClick={() => onPick(e)}>
+          <Thumb ex={e} /><div className="grow"><div className="tt capitalize">{e.n}</div><div className="ss capitalize">{t(e.tg || e.bp)} · {t(e.eq)}</div></div>
+          {usage[e.id] && <span className="tag acc"><Icon name="starFill" /></span>}<Icon name="plus" className="chev" />
+        </div>)}
+        {f.length === 0 && bp === '★' && <div className="empty">{t('Nothing chosen yet — add exercises and they’ll show up here.')}</div>}
+      </div>
+      {f.length > shown && <><div style={{ height: 8 }} /><Button onClick={() => setShown(s => s + 50)}>{t('Show more')}</Button></>}
+    </>}
   </>
 }
 export const exercisePicker = (onPick, tags) => ui().openSheet(close => <ExercisePicker onPick={onPick} close={close} tags={tags} />)
