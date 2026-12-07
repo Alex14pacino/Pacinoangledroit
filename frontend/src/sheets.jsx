@@ -415,6 +415,61 @@ function usageMap(st) {
   st.workouts.forEach(w => w.entries.forEach(e => { u[e.id] = (u[e.id] || 0) + 1 }))
   return u
 }
+
+// Free-text exercise finder, French or English. The serverless function (api/assistant.js)
+// holds the LLM key server-side and returns matching exercise ids; this just renders the box
+// and the results, calling onPick(ex) like the normal picker. Reused by the picker's
+// "AI assistant" tab and by the plan-level "AI help" sheet.
+function AiSearch({ onPick, tags, usage }) {
+  const [ai, setAi] = useState(null)   // null | {loading} | {ids} | {error}
+  const [aiQ, setAiQ] = useState('')
+  const [shown, setShown] = useState(50)
+  const tagged = tags && tags.length ? tags.filter(b => BODYPARTS.includes(b)) : null
+  // Same-origin /api/assistant works on the Vercel deploy; VITE_ASSISTANT_URL can point a
+  // local build at the deployed function.
+  const assistantUrl = import.meta.env.VITE_ASSISTANT_URL || '/api/assistant'
+  async function runAi() {
+    const query = aiQ.trim()
+    if (!query) return
+    setShown(50)
+    setAi({ loading: true })
+    try {
+      const r = await fetch(assistantUrl, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query }),
+      })
+      if (!r.ok) throw new Error('http ' + r.status)
+      const data = await r.json()
+      setAi({ ids: Array.isArray(data.ids) ? data.ids : [] })
+    } catch { setAi({ error: true }) }
+  }
+  // Map ids back to exercises, keeping the assistant's order and honouring a tag restriction.
+  const results = ai && ai.ids
+    ? ai.ids.map(id => EXIDX[id]).filter(Boolean).filter(e => !tagged || tagged.includes(e.bp))
+    : null
+  return <>
+    <div className="muted small" style={{ marginBottom: 8 }}>{t('Describe the exercise in your own words — French or English.')}</div>
+    <textarea className="input" rows={2} value={aiQ}
+      placeholder={t('e.g. lateral raise on the cable, back exercise with dumbbells…')}
+      onChange={e => setAiQ(e.target.value)}
+      onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) runAi() }}
+      style={{ width: '100%', resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.4 }} />
+    <div style={{ height: 8 }} />
+    <Button variant="primary" onClick={runAi} disabled={!aiQ.trim() || !!(ai && ai.loading)}>
+      {ai && ai.loading ? t('Searching…') : t('Ask the assistant')}
+    </Button>
+    <div className="list" style={{ marginTop: 12 }}>
+      {ai && ai.error && <div className="empty">{t('Assistant unavailable — check your connection, or use Search.')}</div>}
+      {results && results.length === 0 && <div className="empty">{t('No match — try rephrasing, or use Search.')}</div>}
+      {results && results.slice(0, shown).map(e => <div key={e.id} className="item" onClick={() => onPick(e)}>
+        <Thumb ex={e} /><div className="grow"><div className="tt capitalize">{e.n}</div><div className="ss capitalize">{t(e.tg || e.bp)} · {t(e.eq)}</div></div>
+        {usage && usage[e.id] && <span className="tag acc"><Icon name="starFill" /></span>}<Icon name="plus" className="chev" />
+      </div>)}
+    </div>
+    {results && results.length > shown && <><div style={{ height: 8 }} /><Button onClick={() => setShown(s => s + 50)}>{t('Show more')}</Button></>}
+  </>
+}
+
 function ExercisePicker({ onPick, close, tags }) {
   const st = useStore(s => s.S)
   const usage = usageMap(st)
@@ -423,8 +478,6 @@ function ExercisePicker({ onPick, close, tags }) {
   const [eq, setEq] = useState('')          // '' = any equipment
   const [shown, setShown] = useState(50)
   const [aiOpen, setAiOpen] = useState(false)   // the AI-assistant tab is showing
-  const [ai, setAi] = useState(null)            // request state: null | {loading} | {ids} | {error}
-  const [aiQ, setAiQ] = useState('')
   const ql = q.toLowerCase().trim()
   // A tagged workout restricts the picker to exercises from its body parts.
   const tagged = tags && tags.length ? tags.filter(b => BODYPARTS.includes(b)) : null
@@ -443,33 +496,6 @@ function ExercisePicker({ onPick, close, tags }) {
   const f = eqOn ? base.filter(e => e.eq === eqOn) : base
   const chosenCount = Object.keys(usage).length
 
-  // The assistant turns a free-text French/English request into a shortlist of exercises via
-  // the serverless function (api/assistant.js), which holds the LLM key server-side. Default
-  // endpoint is same-origin /api/assistant (works on the Vercel deploy); VITE_ASSISTANT_URL
-  // can point a local dev build at the deployed function.
-  const assistantUrl = import.meta.env.VITE_ASSISTANT_URL || '/api/assistant'
-  async function runAi() {
-    const query = aiQ.trim()
-    if (!query) return
-    setShown(50)
-    setAi({ loading: true })
-    try {
-      const r = await fetch(assistantUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query }),
-      })
-      if (!r.ok) throw new Error('http ' + r.status)
-      const data = await r.json()
-      setAi({ ids: Array.isArray(data.ids) ? data.ids : [] })
-    } catch { setAi({ error: true }) }
-  }
-  // Map the assistant's ids back to exercises, keeping its order and honouring a tagged
-  // workout's body-part restriction.
-  const aiResults = ai && ai.ids
-    ? ai.ids.map(id => EXIDX[id]).filter(Boolean).filter(e => !tagged || tagged.includes(e.bp))
-    : null
-
   return <>
     <h3>{t('Add exercise')}</h3>
     {tagged && <div className="muted small" style={{ marginTop: -4, marginBottom: 8 }}>{t('Limited to this workout’s tags:')} {tagged.map(b => t(b)).join(', ')}</div>}
@@ -477,27 +503,7 @@ function ExercisePicker({ onPick, close, tags }) {
       <button className={'chip' + (!aiOpen ? ' on' : '')} onClick={() => setAiOpen(false)}>{t('Search')}</button>
       <button className={'chip' + (aiOpen ? ' on' : '')} onClick={() => setAiOpen(true)}><Icon name="sparkles" style={{ fontSize: 12, display: 'inline-block', marginRight: 4, verticalAlign: '-1px' }} />{t('AI assistant')}</button>
     </div>
-    {aiOpen ? <>
-      <div className="muted small" style={{ marginBottom: 8 }}>{t('Describe the exercise in your own words — French or English.')}</div>
-      <textarea className="input" rows={2} value={aiQ}
-        placeholder={t('e.g. lateral raise on the cable, back exercise with dumbbells…')}
-        onChange={e => setAiQ(e.target.value)}
-        onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) runAi() }}
-        style={{ width: '100%', resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.4 }} />
-      <div style={{ height: 8 }} />
-      <Button variant="primary" onClick={runAi} disabled={!aiQ.trim() || !!(ai && ai.loading)}>
-        {ai && ai.loading ? t('Searching…') : t('Ask the assistant')}
-      </Button>
-      <div className="list" style={{ marginTop: 12 }}>
-        {ai && ai.error && <div className="empty">{t('Assistant unavailable — check your connection, or use Search.')}</div>}
-        {aiResults && aiResults.length === 0 && <div className="empty">{t('No match — try rephrasing, or use Search.')}</div>}
-        {aiResults && aiResults.slice(0, shown).map(e => <div key={e.id} className="item" onClick={() => onPick(e)}>
-          <Thumb ex={e} /><div className="grow"><div className="tt capitalize">{e.n}</div><div className="ss capitalize">{t(e.tg || e.bp)} · {t(e.eq)}</div></div>
-          {usage[e.id] && <span className="tag acc"><Icon name="starFill" /></span>}<Icon name="plus" className="chev" />
-        </div>)}
-      </div>
-      {aiResults && aiResults.length > shown && <><div style={{ height: 8 }} /><Button onClick={() => setShown(s => s + 50)}>{t('Show more')}</Button></>}
-    </> : <>
+    {aiOpen ? <AiSearch onPick={onPick} tags={tags} usage={usage} /> : <>
       <div className="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" /></svg>
         <input className="input" placeholder={t('Search {0} exercises…', all.length)} value={q} onChange={e => { setQ(e.target.value); setShown(50) }} /></div>
       <div className="chips" style={{ margin: eqOpts.length > 1 ? '10px 0 6px' : '10px 0' }}>
@@ -525,6 +531,57 @@ function ExercisePicker({ onPick, close, tags }) {
   </>
 }
 export const exercisePicker = (onPick, tags) => ui().openSheet(close => <ExercisePicker onPick={onPick} close={close} tags={tags} />)
+
+/* ============================ plan-level AI help ============================ */
+// "AI help" from a plan: describe an exercise in French or English, then add the match to one
+// of the plan's entraînements — reusing exConfigSheet for sets/reps/weight. Targets this plan
+// by id, so it works whether the plan is a draft or active.
+function PlanAssistant({ planId, close }) {
+  const st = useStore(s => s.S)
+  const usage = usageMap(st)
+  const plan = st.plans.find(x => x.id === planId)
+  const [pending, setPending] = useState(null)   // exercise picked, awaiting a routine choice
+  if (!plan) { close(); return null }
+  const routines = plan.routines || []
+
+  const addToRoutine = (ex, rid) => {
+    const r = routines.find(x => x.id === rid)
+    exConfigSheet(ex, null, cfg => {
+      update(s => {
+        const pl = s.plans.find(x => x.id === planId)
+        const rr = pl && pl.routines.find(x => x.id === rid)
+        if (rr) rr.ex.push({ id: ex.id, ...cfg })
+      })
+      toast(t('“{0}” added to {1}', ex.n, r ? r.name : t('routine')))
+      setPending(null)
+    }, null, r)
+  }
+  const onPick = ex => {
+    if (!routines.length) { toast(t('Add a routine to this plan first')); return }
+    if (routines.length === 1) addToRoutine(ex, routines[0].id)
+    else setPending(ex)
+  }
+
+  if (pending) return <>
+    <h3 className="capitalize">{t('Add “{0}”', pending.n)}</h3>
+    <div className="muted small" style={{ marginBottom: 12 }}>{t('Pick a routine — sets, reps & weight come next.')}</div>
+    <div className="list">
+      {routines.map(r => <div key={r.id} className="item" onClick={() => addToRoutine(pending, r.id)}>
+        <span className="lrow-i"><Icon name={glyphOf(r.emoji)} /></span>
+        <div className="grow"><div className="tt">{r.name}</div><div className="ss">{exCount(r.ex.length)}</div></div>
+        {r.ex.some(e => e.id === pending.id) && <span className="tag">{t('already in')}</span>}<Icon name="plus" className="chev" />
+      </div>)}
+    </div>
+    <div style={{ height: 10 }} />
+    <Button onClick={() => setPending(null)}>{t('Back')}</Button>
+  </>
+
+  return <>
+    <h3>{t('AI help')}</h3>
+    <AiSearch onPick={onPick} tags={null} usage={usage} />
+  </>
+}
+export const planAssistantSheet = planId => ui().openSheet(close => <PlanAssistant planId={planId} close={close} />)
 
 /* ============================ exercise config ============================ */
 // Per-exercise progression picker hidden for now (kept in code — flip to true to bring it back).

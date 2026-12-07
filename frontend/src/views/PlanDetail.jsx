@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { uid, exCount } from '../lib/format.js'
 import { t } from '../lib/i18n.js'
-import { confirmSheet } from '../sheets.jsx'
+import { confirmSheet, planAssistantSheet } from '../sheets.jsx'
 import Icon from '../components/Icon.jsx'
 import { Button } from '../components/ui.jsx'
 import { glyphOf, DEFAULT_GLYPH } from '../lib/glyphs.js'
@@ -77,6 +77,10 @@ export default function PlanDetail() {
     </> : <div className="empty"><div className="ico"><Icon name="clipboard" /></div>{t('No routines yet.')}</div>}
 
     <div style={{ height: 18 }} />
+    {p.status !== 'archived' && <>
+      <Button icon="sparkles" onClick={() => planAssistantSheet(planId)}>{t('AI help')}</Button>
+      <div style={{ height: 10 }} />
+    </>}
     <Button variant="danger" icon="trash" onClick={del}>{t('Delete plan')}</Button>
   </div>
 }
